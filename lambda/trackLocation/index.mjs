@@ -1,33 +1,27 @@
 // Raahi — trackLocation Lambda (Function URL). Node 20 runtime.
 //
-// Opt-in, short-lived "last known location" for emergencies. No accounts: the
-// worker's phone generates a random, unguessable sessionId (>= 128 bits) and
-// that ID is the only credential. Whoever holds the ID (the emergency contact
-// the worker sends it to) can read the last location; nobody else can.
-//
-//   POST { sessionId, lat, lon, accuracy?, consent: true }  -> store/update
-//   POST { sessionId, action: "stop" }                      -> delete now
-//   GET  ?s=<sessionId>                                     -> 302 to a map
-//   GET  ?s=<sessionId>&format=json                         -> JSON
-//
-// Privacy rules enforced here (not just in the client):
-//   - nothing is stored unless consent === true
-//   - only the latest point is kept (no history/trail)
-//   - every record expires after TTL_SECONDS and is ignored once expired,
-//     even before DynamoDB's lazy TTL sweep deletes it
-//   - responses are never cached and never leak the ID via Referer
+// Opt-in, short-lived "last known location" + triage beacon for stranded vehicles.
+//   POST { sessionId, lat, lon, accuracy?, consent: true,
+//          vehicleType?, passengers?, flags?, landmark?, notes? } -> store/update
+//   POST { sessionId, action: "stop" }                             -> delete now
+//   GET  ?s=<sessionId>                                            -> 302 to map
+//   GET  ?s=<sessionId>&format=json                                -> single JSON
+//   GET  ?list=1                                                   -> rescue feed JSON (sorted by priority)
 
 import {
   DynamoDBClient,
   PutItemCommand,
   GetItemCommand,
   DeleteItemCommand,
+  ScanCommand,
 } from "@aws-sdk/client-dynamodb";
 
 const TABLE = process.env.TRACK_TABLE || "";
 const TTL_SECONDS = Number(process.env.TRACK_TTL_SECONDS) || 6 * 60 * 60;
 const SESSION_RE = /^[A-Za-z0-9_-]{22,64}$/;
-const MAX_BODY_BYTES = 2048;
+const MAX_BODY_BYTES = 4096;
+
+const ALLOWED_FLAGS = new Set(["medical", "infant", "elderly", "lowFuel"]);
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -47,25 +41,57 @@ const memory = new Map();
 let ddb = null;
 const db = () => (ddb ??= new DynamoDBClient({}));
 
+function itemToRecord(i) {
+  const acc = i.accuracy ? Number(i.accuracy.N) : -1;
+  const pax = i.passengers ? Number(i.passengers.N) : 1;
+  const prio = i.priorityScore ? Number(i.priorityScore.N) : 0;
+  let flags = [];
+  if (i.flags?.S) {
+    try {
+      const parsed = JSON.parse(i.flags.S);
+      if (Array.isArray(parsed)) flags = parsed.filter((f) => ALLOWED_FLAGS.has(f));
+    } catch {
+      flags = [];
+    }
+  }
+  return {
+    sessionId: i.sessionId.S,
+    lat: Number(i.lat.N),
+    lon: Number(i.lon.N),
+    accuracy: acc >= 0 ? acc : null,
+    vehicleType: i.vehicleType?.S || "Vehicle",
+    passengers: Number.isFinite(pax) && pax >= 1 ? pax : 1,
+    flags,
+    landmark: i.landmark?.S || null,
+    notes: i.notes?.S || null,
+    priorityScore: Number.isFinite(prio) ? prio : 0,
+    updatedAt: Number(i.updatedAt.N),
+    expiresAt: Number(i.expiresAt.N),
+  };
+}
+
 export const store = {
   async put(rec) {
     if (!TABLE) {
       memory.set(rec.sessionId, rec);
       return;
     }
-    await db().send(
-      new PutItemCommand({
-        TableName: TABLE,
-        Item: {
-          sessionId: { S: rec.sessionId },
-          lat: { N: String(rec.lat) },
-          lon: { N: String(rec.lon) },
-          accuracy: { N: String(rec.accuracy ?? -1) },
-          updatedAt: { N: String(rec.updatedAt) },
-          expiresAt: { N: String(rec.expiresAt) }, // DynamoDB TTL attribute
-        },
-      })
-    );
+    const Item = {
+      sessionId: { S: rec.sessionId },
+      lat: { N: String(rec.lat) },
+      lon: { N: String(rec.lon) },
+      accuracy: { N: String(rec.accuracy ?? -1) },
+      vehicleType: { S: rec.vehicleType },
+      passengers: { N: String(rec.passengers) },
+      flags: { S: JSON.stringify(rec.flags) },
+      priorityScore: { N: String(rec.priorityScore) },
+      updatedAt: { N: String(rec.updatedAt) },
+      expiresAt: { N: String(rec.expiresAt) },
+    };
+    if (rec.landmark) Item.landmark = { S: rec.landmark };
+    if (rec.notes) Item.notes = { S: rec.notes };
+
+    await db().send(new PutItemCommand({ TableName: TABLE, Item }));
   },
   async get(sessionId) {
     if (!TABLE) return memory.get(sessionId) ?? null;
@@ -76,17 +102,20 @@ export const store = {
         ConsistentRead: true,
       })
     );
-    const i = out.Item;
-    if (!i) return null;
-    const acc = Number(i.accuracy.N);
-    return {
-      sessionId,
-      lat: Number(i.lat.N),
-      lon: Number(i.lon.N),
-      accuracy: acc >= 0 ? acc : null,
-      updatedAt: Number(i.updatedAt.N),
-      expiresAt: Number(i.expiresAt.N),
-    };
+    return out.Item ? itemToRecord(out.Item) : null;
+  },
+  async listActive(t) {
+    if (!TABLE) {
+      return [...memory.values()].filter((r) => r.expiresAt > t);
+    }
+    const out = await db().send(
+      new ScanCommand({
+        TableName: TABLE,
+        FilterExpression: "expiresAt > :now",
+        ExpressionAttributeValues: { ":now": { N: String(t) } },
+      })
+    );
+    return (out.Items ?? []).map(itemToRecord);
   },
   async del(sessionId) {
     if (!TABLE) {
@@ -142,7 +171,6 @@ async function onPost(event, now) {
     return json(400, { error: "Invalid sessionId." });
   }
 
-  // Stopping never needs consent: the worker can always delete their data.
   if (input.action === "stop") {
     await store.del(sessionId);
     return json(200, { ok: true, stopped: true });
@@ -160,28 +188,70 @@ async function onPost(event, now) {
   const accuracy =
     accRaw != null && accRaw >= 0 && accRaw <= 100000 ? Math.round(accRaw) : null;
 
+  const paxRaw = num(input.passengers);
+  const passengers =
+    paxRaw != null && Number.isInteger(paxRaw) && paxRaw >= 1 && paxRaw <= 80
+      ? paxRaw
+      : 1;
+
+  const flags = Array.isArray(input.flags)
+    ? [...new Set(input.flags.filter((f) => ALLOWED_FLAGS.has(f)))]
+    : [];
+
+  const vehicleType = str(input.vehicleType, 40) || "Vehicle";
+  const landmark = str(input.landmark, 80) || null;
+  const notes = str(input.notes, 200) || null;
+  const priorityScore = computePriority(flags, passengers);
+
   const t = now();
   await store.put({
     sessionId,
     lat: round5(lat),
     lon: round5(lon),
     accuracy,
+    vehicleType,
+    passengers,
+    flags,
+    landmark,
+    notes,
+    priorityScore,
     updatedAt: t,
     expiresAt: t + TTL_SECONDS,
   });
-  return json(200, { ok: true, expiresInSeconds: TTL_SECONDS });
+  return json(200, { ok: true, priorityScore, expiresInSeconds: TTL_SECONDS });
 }
 
 async function onGet(event, now) {
   const qs = event?.queryStringParameters ?? {};
+  const t = now();
+
+  if (qs.list === "1" || qs.mode === "rescue") {
+    const active = await store.listActive(t);
+    active.sort((a, b) => b.priorityScore - a.priorityScore || b.updatedAt - a.updatedAt);
+    return json(200, {
+      beacons: active.map((r) => ({
+        sessionId: r.sessionId,
+        lat: r.lat,
+        lon: r.lon,
+        accuracyMeters: r.accuracy,
+        vehicleType: r.vehicleType,
+        passengers: r.passengers,
+        flags: r.flags,
+        landmark: r.landmark,
+        notes: r.notes,
+        priorityScore: r.priorityScore,
+        updatedAt: new Date(r.updatedAt * 1000).toISOString(),
+        ageSeconds: Math.max(0, t - r.updatedAt),
+      })),
+    });
+  }
+
   const sessionId = qs.s;
   if (typeof sessionId !== "string" || !SESSION_RE.test(sessionId)) {
     return json(400, { error: "Invalid link." });
   }
   const rec = await store.get(sessionId);
-  const t = now();
   if (!rec || rec.expiresAt <= t) {
-    // Same answer for "never existed", "stopped" and "expired".
     if (rec) await store.del(sessionId).catch(() => {});
     return json(404, { error: "No recent location for this link." });
   }
@@ -192,6 +262,12 @@ async function onGet(event, now) {
       lat: rec.lat,
       lon: rec.lon,
       accuracyMeters: rec.accuracy,
+      vehicleType: rec.vehicleType,
+      passengers: rec.passengers,
+      flags: rec.flags,
+      landmark: rec.landmark,
+      notes: rec.notes,
+      priorityScore: rec.priorityScore,
       updatedAt: new Date(rec.updatedAt * 1000).toISOString(),
       ageSeconds,
     });
@@ -209,6 +285,24 @@ async function onGet(event, now) {
 
 // --- helpers --------------------------------------------------------------
 
+/**
+ * Triage priority:
+ *   medical  +100
+ *   infant   +40
+ *   elderly  +30
+ *   lowFuel  +20
+ *   each extra passenger +2 (capped)
+ */
+function computePriority(flags, passengers) {
+  let score = 0;
+  if (flags.includes("medical")) score += 100;
+  if (flags.includes("infant")) score += 40;
+  if (flags.includes("elderly")) score += 30;
+  if (flags.includes("lowFuel")) score += 20;
+  score += Math.min(20, passengers * 2);
+  return score;
+}
+
 function num(v) {
   if (typeof v === "string" && v.trim() === "") return null;
   if (typeof v !== "number" && typeof v !== "string") return null;
@@ -216,7 +310,11 @@ function num(v) {
   return Number.isFinite(n) ? n : null;
 }
 
-/** ~1 m precision; avoids storing false precision. */
+function str(v, maxLen) {
+  if (typeof v !== "string") return "";
+  return v.trim().slice(0, maxLen);
+}
+
 function round5(n) {
   return Math.round(n * 1e5) / 1e5;
 }

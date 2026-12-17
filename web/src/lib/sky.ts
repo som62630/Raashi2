@@ -59,3 +59,38 @@ export function skyForAqi(aqi: number | null | undefined): SkyPalette {
     count: 3,
   }; // Hazardous — heavy gray-tan
 }
+
+/**
+ * Maps a mountain passability band to an alpine CloudShader sky palette.
+ * Stays light enough for dark ink text (#191512) everywhere.
+ */
+export function skyForPassBand(
+  band: "go" | "chains" | "hold" | "closed" | null | undefined
+): SkyPalette {
+  switch (band) {
+    case "chains":
+      return {
+        skyTopColor: "#5c85b0",
+        skyBottomColor: "#c5d9ea",
+        cloudColor: "#f7f5f0",
+        count: 5,
+      };
+    case "hold":
+      return {
+        skyTopColor: "#7b8d9e",
+        skyBottomColor: "#cfd8df",
+        cloudColor: "#eef1f3",
+        count: 4,
+      };
+    case "closed":
+      return {
+        skyTopColor: "#6d7885",
+        skyBottomColor: "#bfc6ce",
+        cloudColor: "#e4e7ea",
+        count: 3,
+      };
+    case "go":
+    default:
+      return CLEAR;
+  }
+}

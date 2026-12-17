@@ -54,16 +54,28 @@ const ALIASES: Record<string, string> = {
  * device locale is only used when there is no place at all.
  */
 function guessCountry(placeName: string | null): string {
+  const lower = placeName?.toLowerCase() ?? "";
+  if (
+    lower.includes("zojila") ||
+    lower.includes("sonamarg") ||
+    lower.includes("drass") ||
+    lower.includes("gumri") ||
+    lower.includes("minamarg") ||
+    lower.includes("ranga morh") ||
+    lower.includes("zero point")
+  ) {
+    return "India";
+  }
   const last = placeName?.split(",").pop()?.trim().toLowerCase() ?? "";
   if (last) {
     const name = (ALIASES[last] ?? last).toLowerCase();
     return (
       EMERGENCY_NUMBERS.find((c) => c.country.toLowerCase() === name)
-        ?.country ?? NONE
+        ?.country ?? "India"
     );
   }
   const region = (navigator.language.split("-")[1] ?? "").toUpperCase();
-  return EMERGENCY_NUMBERS.find((c) => c.code === region)?.country ?? NONE;
+  return EMERGENCY_NUMBERS.find((c) => c.code === region)?.country ?? "India";
 }
 
 /**

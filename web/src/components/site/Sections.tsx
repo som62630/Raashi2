@@ -1,4 +1,4 @@
-import { Droplets, HeartPulse, ShieldCheck } from "lucide-react";
+import { CloudSnow, HeartPulse, ShieldCheck } from "lucide-react";
 import { Reveal, RevealGroup, RevealItem } from "../ui/Reveal";
 import { TextRevealInView } from "../ui/text-reveal";
 import { tr, type LangCode } from "../../lib/i18n";
@@ -58,7 +58,7 @@ export function HowItWorks({ lang }: { lang: LangCode }) {
 export function WhyItMatters({ lang }: { lang: LangCode }) {
   const cards = [
     {
-      icon: Droplets,
+      icon: CloudSnow,
       title: tr(lang, "why1Title"),
       copy: tr(lang, "why1Copy"),
     },

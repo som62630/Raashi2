@@ -63,8 +63,12 @@ The API endpoint (shown in the create-api output) is your `VITE_PLAN_URL`.
 
 ```bash
 curl -s -X POST "<VITE_PLAN_URL>" -H "Content-Type: application/json" -d '{
-  "route":"Zojila Pass","vehicleType":"Car","windowStart":"08:00","windowEnd":"12:00",
-  "hourly":[{"hour":9,"tempC":-8,"snowfall":3,"windspeed":55,"score":"hold"}]
+  "route":"Zojila Pass (Ranga Morh → Zero Point)",
+  "vehicleType":"SUV / 4WD",
+  "windowStart":"08:00",
+  "windowEnd":"12:00",
+  "passengers":4,
+  "hourly":[{"hour":9,"tempC":-8,"snowfall":3,"windspeed":55,"visibility":150,"band":"hold"}]
 }'
 # expect: {"plan":{...},"source":"ai"}
 ```
@@ -121,7 +125,7 @@ aws iam create-role --role-name raahi-trackLocation-role \
 aws iam attach-role-policy --role-name raahi-trackLocation-role \
   --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
 aws iam put-role-policy --role-name raahi-trackLocation-role --policy-name table-rw \
-  --policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["dynamodb:PutItem","dynamodb:GetItem","dynamodb:DeleteItem"],"Resource":"arn:aws:dynamodb:us-east-1:*:table/raahi-track-location"}]}'
+  --policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["dynamodb:PutItem","dynamodb:GetItem","dynamodb:DeleteItem","dynamodb:Scan"],"Resource":"arn:aws:dynamodb:us-east-1:*:table/raahi-track-location"}]}'
 
 ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
 aws lambda create-function --function-name raahi-trackLocation \

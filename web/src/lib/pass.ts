@@ -174,6 +174,65 @@ export function bandMetaFor(band: PassBand): PassBandMeta {
 /** Zojila Pass default coordinates. */
 export const ZOJILA_COORDS = { lat: 34.26, lon: 75.48 } as const;
 
+export type CorridorRoute = {
+  id: string;
+  label: string;
+  lat: number;
+  lon: number;
+};
+
+export const CORRIDOR_ROUTES: CorridorRoute[] = [
+  { id: "zojila-core", label: "Zojila Pass (Ranga Morh → Zero Point)", lat: 34.26, lon: 75.48 },
+  { id: "sonamarg", label: "Sonamarg → Baltal Approach", lat: 34.298, lon: 75.293 },
+  { id: "gumri", label: "Gumri → Minamarg Descent", lat: 34.287, lon: 75.567 },
+  { id: "drass", label: "Drass Checkpost", lat: 34.429, lon: 75.761 },
+];
+
+export const ZOJILA_LANDMARKS: { name: string; lat: number; lon: number }[] = [
+  { name: "Sonamarg Checkpost", lat: 34.298, lon: 75.293 },
+  { name: "Baltal Base", lat: 34.254, lon: 75.417 },
+  { name: "Ranga Morh", lat: 34.262, lon: 75.448 },
+  { name: "Captain Morh", lat: 34.266, lon: 75.465 },
+  { name: "Zojila Zero Point", lat: 34.26, lon: 75.48 },
+  { name: "Gumri BRO Camp", lat: 34.287, lon: 75.567 },
+  { name: "Minamarg Checkpost", lat: 34.331, lon: 75.635 },
+  { name: "Drass Checkpost", lat: 34.429, lon: 75.761 },
+];
+
+function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+/** Nearest Zojila corridor landmark if within 45 km, else null. */
+export function nearestCorridorLandmark(lat: number, lon: number): string | null {
+  let best: { name: string; km: number } | null = null;
+  for (const lm of ZOJILA_LANDMARKS) {
+    const km = haversineKm(lat, lon, lm.lat, lm.lon);
+    if (!best || km < best.km) best = { name: lm.name, km };
+  }
+  if (!best || best.km > 45) return null;
+  return best.km < 0.3
+    ? `At ${best.name}`
+    : `${best.km.toFixed(1)} km from ${best.name}`;
+}
+
+/** Worst passability band across an hourly slice. */
+export function worstBandOf(hourly: HourlyPass[]): PassBand {
+  const ORDER: PassBand[] = ["go", "chains", "hold", "closed"];
+  return hourly.reduce<PassBand>(
+    (worst, h) => (ORDER.indexOf(h.band) > ORDER.indexOf(worst) ? h.band : worst),
+    "go"
+  );
+}
+
 /**
  * Fetch today's hourly pass conditions for the given coordinates.
  * Uses Open-Meteo — no API key required.
